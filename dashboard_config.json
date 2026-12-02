@@ -1,16 +1,7 @@
 {
   "lef": {
-    "active_release": {
-      "display": "August MVP",
-      "fix_version": "August 2026 Monthly Release *",
-      "label": "AugustPrio"
-    },
-    "lookahead_releases": [
-      {
-        "display": "September Scope",
-        "label": "September"
-      }
-    ],
+    "active_release": null,
+    "lookahead_releases": [],
     "mobile_label": "Mobile",
     "include_subtasks": true,
     "status_groups": {
@@ -28,6 +19,21 @@
       "done": [
         "Done"
       ]
-    }
+    },
+    "_note": "active_release is null: no LEF deadline; the LEF card shows all active work. Set active_release (display/fix_version/label) to track a dated release again."
+  },
+  "texas_edition": {
+    "source_project": "LEM",
+    "epics": [
+      "LEM-7972",
+      "LEM-8063",
+      "LEM-8261",
+      "LEM-8353",
+      "LEM-8474"
+    ],
+    "labels": [
+      "TX-Specific"
+    ],
+    "epic_summary_pattern": "^(TX|Texas)\\b"
   }
 }

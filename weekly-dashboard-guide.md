@@ -5,68 +5,41 @@ Each week, open GitHub Copilot CLI and run through the steps below. The output i
 
 ---
 
-## Prompt to Use Each Week
+## What the generator reports (as of Dec 2026)
 
-Paste this into Copilot CLI (adjust the date and any notes):
+The GitHub Action (`.github/workflows/weekly-dashboard.yml`) runs every Wednesday and builds three boards
+from two Jira projects:
 
-```
-Update the weekly engineering dashboard for the week of [DATE].
+| Board | Source | Title in Dashboard | Selection |
+|-------|--------|--------------------|-----------|
+| LEF   | LEF | Assessment / ReadingPowerZone / SoR | All active tickets + tickets done this month. No release deadline (the August MVP deadline was retired Dec 2026; work continues). |
+| LEM   | LEM | Maintenance (excl. Texas Edition) | Active LEM tickets + done this month, **minus** Texas Edition tickets |
+| TE    | LEM | Texas Edition (LEM) | LEM tickets whose parent is a TX epic, the TX epics themselves, or tickets labelled `TX-Specific` |
 
-Boards: LEF · LEM · LRF
+LRF (Literacy Integration) is no longer reported. Older dashboards/snapshots that include LRF still render.
 
-Labels:
-- LEF active release items → **Fix Version** `August 2026 Monthly Release *` and label `AugustPrio`
-- LEF look-ahead release count → label `September`
-- LEF mobile tracker → label = `Mobile`
+### Texas Edition selection
 
-Section titles:
-- LEF  → "Assessment / ReadingPowerZone / SoR"
-- LEM  → "Maintenance"
-- LRF  → "Literacy Integration"
+Configured in `dashboard_config.json` → `texas_edition`:
 
-Pull live data from Jira (learningaz.atlassian.net) for each board.
-For each board include:
-  - Stat summary (Done / In Progress / In Review / Not Started / Abandoned)
-  - Progress bar with % complete and week-over-week change vs last week
-  - Active work tickets (key, summary, assignee)
-  - Top completed tickets this week
-  - Any alerts or risks
+- `epics`: explicit TX epics (LEM-7972, LEM-8063, LEM-8261, LEM-8353, LEM-8474 at setup)
+- `epic_summary_pattern`: any LEM epic whose summary starts with `TX` or `Texas` is picked up automatically, so new TX epics need no config change
+- `labels`: `TX-Specific`
 
-For LEF specifically:
-  - Keep the primary board focused on the configured August release (`August 2026 Monthly Release *` / `AugustPrio`)
-  - Show August release status (% done, tickets in flight, unstarted risk count)
-  - Show overall LEF done count across the whole board
-  - Show the `September` label count as look-ahead scope
-  - Track `Mobile` labelled tickets separately
+A ticket that belongs to Texas Edition but sits outside a TX epic and lacks the label will show under LEM; fix it in Jira by moving it under a TX epic or adding the label.
 
-For LEM:
-  - Show active sprint items
-  - Highlight anything completed that was flagged as at-risk last week
+### LEF deadline tracking
 
-For LRF:
-  - Show in-progress items and overall completion %
-  - Note any unowned/unassigned tickets
-
-Bottom section should include:
-  - Actions Required (numbered, board-labeled)
-  - Roadmap Snapshot (June → December)
-  - Week-over-week comparison summary
-
-Save as yymmdd-weekly-dashboard.html in C:/Users/mkouba/weekly-project-dashboard/
-```
+`dashboard_config.json` → `lef.active_release` is `null`, so LEF shows ongoing work. To track a dated release again,
+set it to `{"display": "...", "fix_version": "...", "label": "..."}` (and optionally `lookahead_releases`); the card
+switches back to release completion %, unstarted-risk alerts and look-ahead counts.
 
 ---
 
 ## Board Reference
 
-| Board | Key | Jira Label (MVP) | Title in Dashboard |
-|-------|-----|------------------|--------------------|
-| LEF   | LEF | Fix Versions + labels (`AugustPrio`, `September`) | Assessment / ReadingPowerZone / SoR |
-| LEM   | LEM | n/a (sprint-based) | Maintenance |
-| LRF   | LRF | n/a | Literacy Integration |
-
-**Jira instance:** `https://learningaz.atlassian.net`  
-**Auth:** `.env` file → `JIRA_TOKEN` + `michelle.kouba@learninga-z.com`
+**Jira instance:** `https://learningaz.atlassian.net`
+**Auth (Action):** repo secrets `JIRA_EMAIL` + `JIRA_API_TOKEN`
 
 ---
 
@@ -74,11 +47,10 @@ Save as yymmdd-weekly-dashboard.html in C:/Users/mkouba/weekly-project-dashboard
 
 Pull up the previous week's file from this folder and compare:
 
-- [ ] LEF August release (`August 2026 Monthly Release *`) % done and in-flight count
-- [ ] LEF September scope (`September`) count for look-ahead planning
+- [ ] LEF: in-flight and done-this-month counts
 - [ ] LEF mobile tickets: are unassigned items getting owners?
 - [ ] LEM: were last week's flagged risks resolved?
-- [ ] LRF: overall completion % trending up
+- [ ] TE: in-flight items have owners; done-this-month trending up
 - [ ] Any new blocked / abandoned tickets added?
 - [ ] Actions from last week — which were addressed?
 
@@ -122,7 +94,7 @@ The dashboard header shows whether a page came from a **Live Jira capture** or w
 
 ## LEF Tracking Rules
 
-- LEF release tracking uses the values in `dashboard_config.json`
+- LEF release tracking (when `active_release` is set) uses the values in `dashboard_config.json`
 - Release selectors are based on **Fix Versions** first, with labels kept alongside them for reference
 - LEF release/mobile tracking includes subtasks because those tags are applied at that level
 - A LEF item counts as **done** when its status is `Done`

@@ -2,7 +2,9 @@
 
 """
 Weekly Engineering Dashboard Generator
-Queries Jira for LEF, LEM, LRF boards and generates a styled HTML dashboard.
+Queries Jira for the LEF and LEM projects and generates a styled HTML dashboard
+with three boards: LEF, LEM (maintenance, excluding Texas Edition) and TE
+(Texas Edition work tracked in LEM).
 
 Required environment variables:
   JIRA_EMAIL      - your Atlassian account email
@@ -27,7 +29,8 @@ from urllib.parse import urlencode
 JIRA_EMAIL    = os.environ.get("JIRA_EMAIL", "")
 JIRA_TOKEN    = os.environ.get("JIRA_API_TOKEN", "")
 JIRA_HOST     = os.environ.get("JIRA_INSTANCE", "learningaz.atlassian.net")
-PROJECTS      = ["LEF", "LEM", "LRF"]
+PROJECTS      = ["LEF", "LEM"]          # Jira projects queried
+BOARDS        = ["LEF", "LEM", "TE"]    # cards rendered (TE is carved out of LEM)
 DATE_OVERRIDE = os.environ.get("DASHBOARD_DATE", "").strip()
 CONFIG_FILE = "dashboard_config.json"
 STATS_FILE = "stats.json"
@@ -39,7 +42,7 @@ SNAPSHOT_RUN_HOUR_UTC = 12
 SNAPSHOT_RUN_MINUTE_UTC = 30
 TRACKING_START_DATE = datetime.date(2026, 1, 1)
 DEFAULT_JIRA_FIELDS = (
-    "summary,status,assignee,priority,issuetype,labels,fixVersions,created,resolutiondate"
+    "summary,status,assignee,priority,issuetype,labels,fixVersions,created,resolutiondate,parent"
 )
 
 
@@ -68,7 +71,9 @@ def parse_dashboard_date(raw: str = "") -> datetime.date:
         ) from exc
 
 
-def release_label_display(label: str) -> str:
+def release_label_display(label: Optional[str]) -> str:
+    if not label:
+        return ""
     release = RELEASES_BY_LABEL.get(label, {})
     return release.get("display", label)
 
@@ -82,14 +87,24 @@ def created_since_clause(end_date: Optional[datetime.date] = None) -> str:
 
 DASHBOARD_CONFIG = load_dashboard_config()
 LEF_RULES = DASHBOARD_CONFIG["lef"]
-LEF_ACTIVE_RELEASE = LEF_RULES["active_release"]
-LEF_LOOKAHEAD_RELEASES = LEF_RULES.get("lookahead_releases", [])
+# active_release may be null: LEF then has no deadline and the card shows all active work.
+LEF_ACTIVE_RELEASE = LEF_RULES.get("active_release") or None
+LEF_HAS_DEADLINE = LEF_ACTIVE_RELEASE is not None
+LEF_LOOKAHEAD_RELEASES = LEF_RULES.get("lookahead_releases", []) if LEF_HAS_DEADLINE else []
 LEF_MOBILE_LABEL = LEF_RULES.get("mobile_label", "Mobile")
 LEF_INCLUDE_SUBTASKS = LEF_RULES.get("include_subtasks", True)
-RELEASES_BY_LABEL = {
-    release["label"]: release
-    for release in [LEF_ACTIVE_RELEASE, *LEF_LOOKAHEAD_RELEASES]
-}
+LEF_TRACKED_RELEASES = ([LEF_ACTIVE_RELEASE] if LEF_HAS_DEADLINE else []) + LEF_LOOKAHEAD_RELEASES
+RELEASES_BY_LABEL = {release["label"]: release for release in LEF_TRACKED_RELEASES}
+
+# Texas Edition: LEM tickets under a TX epic or carrying a TX label get their own TE card.
+TE_RULES = DASHBOARD_CONFIG.get("texas_edition", {})
+TE_SOURCE_PROJECT = TE_RULES.get("source_project", "LEM")
+TE_CONFIG_EPICS = list(TE_RULES.get("epics", []))
+TE_LABELS = list(TE_RULES.get("labels", []))
+TE_EPIC_PATTERN = (
+    re.compile(TE_RULES["epic_summary_pattern"], re.IGNORECASE)
+    if TE_RULES.get("epic_summary_pattern") else None
+)
 
 def _first_wednesday(year: int, month: int) -> datetime.date:
     """Return the first Wednesday of the given month."""
@@ -128,27 +143,46 @@ def next_release_info(today: datetime.date = None) -> dict:
             }
     return {}
 
-def active_mvp_label(today: datetime.date = None) -> str:
-    """Return the active LEF release label."""
-    return LEF_ACTIVE_RELEASE["label"]
+def active_mvp_label(today: datetime.date = None) -> Optional[str]:
+    """Return the active LEF release label, or None when LEF has no deadline."""
+    return LEF_ACTIVE_RELEASE["label"] if LEF_HAS_DEADLINE else None
+
+LEF_META_DEADLINE = {
+    "label": "LEF", "desc": "Assessment / ReadingPowerZone / SoR",
+    "color": "#dc2626", "badge": "badge-critical",
+    "mvp_label": True,
+    "sub": "{total} tickets · <span style=\"color:#dc2626;font-weight:600;\">{mvp_name} deadline</span>",
+    "done_label": "Done", "open_label": "Not Started",
+    "completed_label": "&#x2705; Completed This Sprint",
+}
+LEF_META_ONGOING = {
+    "label": "LEF", "desc": "Assessment / ReadingPowerZone / SoR",
+    "color": "#dc2626", "badge": "badge-yellow",
+    "mvp_label": False,
+    "sub": "Continuing work &middot; No hard deadline",
+    "done_label": "Done (Month)", "open_label": "Not Started",
+    "completed_label": "&#x2705; Completed This Month",
+}
 
 PROJECT_META = {
-    "LEF": {
-        "label": "LEF", "desc": "Assessment / ReadingPowerZone / SoR",
-        "color": "#dc2626", "badge": "badge-critical",
-        "mvp_label": True,
-        "sub": "{total} tickets · <span style=\"color:#dc2626;font-weight:600;\">{mvp_name} deadline</span>",
-        "done_label": "Done", "open_label": "Not Started",
-        "completed_label": "&#x2705; Completed This Sprint",
-    },
+    "LEF": LEF_META_DEADLINE if LEF_HAS_DEADLINE else LEF_META_ONGOING,
     "LEM": {
-        "label": "LEM", "desc": "Maintenance",
+        "label": "LEM", "desc": "Maintenance (excl. Texas Edition)",
         "color": "#f59e0b", "badge": "badge-yellow",
         "mvp_label": False,
         "sub": "{backlog} in backlog &middot; Kanban &middot; No hard deadline",
         "done_label": "Done (Month)", "open_label": "Planned/Open",
         "completed_label": "&#x2705; Completed This Week",
     },
+    "TE": {
+        "label": "TE", "desc": "Texas Edition (LEM)",
+        "color": "#0d9488", "badge": "badge-yellow",
+        "mvp_label": False,
+        "sub": "{backlog} in backlog &middot; TX epics + TX-Specific label in LEM",
+        "done_label": "Done (Month)", "open_label": "Planned/Open",
+        "completed_label": "&#x2705; Completed This Month",
+    },
+    # Legacy board, kept so snapshots saved before the TE split still render.
     "LRF": {
         "label": "LRF", "desc": "Literacy Integration",
         "color": "#22c55e", "badge": "badge-green",
@@ -175,6 +209,7 @@ STATUS_MAP = {
     "verify ready":           "review",
     "verifying":              "review",
     "final review":           "review",
+    "engineering done":       "review",
     "in final review":        "review",
     # Done
     "done":                   "done",
@@ -190,6 +225,7 @@ STATUS_MAP = {
     "selected for development": "open",
     "in planning":            "open",
     "planning":               "open",
+    "refine ready":           "open",
     "new":                    "open",
     "ready":                  "open",
     # Abandoned
@@ -557,12 +593,10 @@ def lef_release_clause(release: dict) -> str:
 
 def get_active_sprint_issues(project: str, today: datetime.date = None) -> list:
     """Return issues for a project.
-    LEF: all tickets matching the configured active release across ALL sprints.
-    LEM and LRF: all not-done tickets + done tickets updated this month (Done = done this month)."""
+    LEF with a deadline: all tickets matching the configured active release across ALL sprints.
+    Otherwise: all not-done tickets + done tickets updated this month (Done = done this month)."""
     d     = today or datetime.date.today()
-    meta  = PROJECT_META[project]
-    label = active_mvp_label(d)
-    if meta["mvp_label"]:
+    if project == "LEF" and LEF_HAS_DEADLINE:
         # LEF: use the configured release selectors as the source of truth.
         jql = (
             f"project = {project} AND {created_since_clause()} "
@@ -570,7 +604,7 @@ def get_active_sprint_issues(project: str, today: datetime.date = None) -> list:
             f'ORDER BY status ASC, priority DESC'
         )
     else:
-        # LEM/LRF: active tickets updated this year + done tickets updated in the target month.
+        # Active tickets updated this year + done tickets updated in the target month.
         year_start = datetime.date(d.year, 1, 1).strftime("%Y-%m-%d")
         month_start = d.replace(day=1).strftime("%Y-%m-%d")
         day_after = (d + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
@@ -633,18 +667,21 @@ def reconstruct_snapshot_from_jira(today: datetime.date) -> Tuple[dict, dict]:
     }
 
     lef_candidates = candidates["LEF"]
-    all_issues = {
-        "LEF": sort_dashboard_issues([
+    te_epics = te_epic_keys()
+    lem_all = historical_non_lef_board_issues("LEM", candidates["LEM"], today)
+    lem_issues, te_issues = split_texas_edition(lem_all, te_epics)
+    if LEF_HAS_DEADLINE:
+        lef_issues = sort_dashboard_issues([
             issue
             for issue in lef_candidates
             if issue_matches_release(issue, LEF_ACTIVE_RELEASE)
-        ]),
-        "LEM": historical_non_lef_board_issues("LEM", candidates["LEM"], today),
-        "LRF": historical_non_lef_board_issues("LRF", candidates["LRF"], today),
-    }
+        ])
+    else:
+        lef_issues = historical_non_lef_board_issues("LEF", lef_candidates, today)
+    all_issues = {"LEF": lef_issues, "LEM": lem_issues, "TE": te_issues}
 
     lef_label_counts = {}
-    for release in [LEF_ACTIVE_RELEASE, *LEF_LOOKAHEAD_RELEASES]:
+    for release in LEF_TRACKED_RELEASES:
         label = release["label"]
         lef_label_counts[label] = sum(
             1 for issue in lef_candidates if issue_matches_release(issue, release)
@@ -667,16 +704,21 @@ def reconstruct_snapshot_from_jira(today: datetime.date) -> Tuple[dict, dict]:
     )
     print(f"  LEF overall done total: {overall_done}")
 
-    lem_backlog = sum(
-        1
+    lem_open = [
+        issue
         for issue in candidates["LEM"]
         if not issue_is_subtask(issue)
         and issue_bucket(issue) not in {"done", "abandoned"}
-    )
-    print(f"  LEM backlog total: {lem_backlog}")
+    ]
+    te_backlog = sum(1 for issue in lem_open if issue_is_texas_edition(issue, te_epics))
+    lem_backlog = len(lem_open) - te_backlog
+    print(f"  LEM backlog total: {lem_backlog} (TE: {te_backlog})")
 
     mvp_totals = {
-        "LEF": lef_label_counts.get(LEF_ACTIVE_RELEASE["label"], len(all_issues["LEF"])),
+        "LEF": (
+            lef_label_counts.get(LEF_ACTIVE_RELEASE["label"], len(all_issues["LEF"]))
+            if LEF_HAS_DEADLINE else None
+        ),
         "LEF_lookahead_counts": {
             release["label"]: lef_label_counts[release["label"]]
             for release in LEF_LOOKAHEAD_RELEASES
@@ -685,6 +727,8 @@ def reconstruct_snapshot_from_jira(today: datetime.date) -> Tuple[dict, dict]:
         "LEF_overall_done": overall_done,
         "LEF_mobile_issues": mobile_issues,
         "LEM_backlog": lem_backlog,
+        "TE_backlog": te_backlog,
+        "TE_epics": te_epics,
     }
     return (
         {project: strip_history(issues) for project, issues in all_issues.items()},
@@ -697,7 +741,7 @@ def reconstruct_snapshot_from_jira(today: datetime.date) -> Tuple[dict, dict]:
 
 def fetch_lef_release_counts() -> dict:
     counts = {}
-    for release in [LEF_ACTIVE_RELEASE, *LEF_LOOKAHEAD_RELEASES]:
+    for release in LEF_TRACKED_RELEASES:
         label = release["label"]
         total = jira_total(f"project = LEF AND {created_since_clause()} AND {lef_release_clause(release)}")
         counts[label] = total
@@ -714,10 +758,55 @@ def fetch_lef_mobile_issues() -> list:
     return issues
 
 
+def te_epic_keys() -> List[str]:
+    """Configured TX epics plus any epic in the source project whose summary matches the TX pattern."""
+    keys = set(TE_CONFIG_EPICS)
+    if TE_EPIC_PATTERN is not None:
+        epics = jira_search_issues(
+            f"project = {TE_SOURCE_PROJECT} AND issuetype = Epic ORDER BY created DESC",
+            fields="summary",
+        )
+        for epic in epics:
+            if TE_EPIC_PATTERN.search(epic["fields"].get("summary") or ""):
+                keys.add(epic["key"])
+    print(f"  Texas Edition epics: {', '.join(sorted(keys)) or '(none)'}")
+    return sorted(keys)
+
+
+def issue_is_texas_edition(issue: dict, te_epics: List[str]) -> bool:
+    if issue["key"] in te_epics:
+        return True
+    parent_key = (issue["fields"].get("parent") or {}).get("key")
+    if parent_key and parent_key in te_epics:
+        return True
+    return any(issue_has_label(issue, label) for label in TE_LABELS)
+
+
+def split_texas_edition(issues: List[dict], te_epics: List[str]) -> Tuple[List[dict], List[dict]]:
+    """Split LEM issues into (maintenance, texas_edition)."""
+    maintenance, texas = [], []
+    for issue in issues:
+        (texas if issue_is_texas_edition(issue, te_epics) else maintenance).append(issue)
+    return maintenance, texas
+
+
+def te_jql_clause(te_epics: List[str]) -> str:
+    clauses = []
+    if te_epics:
+        keys = ", ".join(te_epics)
+        clauses.append(f"parent in ({keys})")
+        clauses.append(f"key in ({keys})")
+    if TE_LABELS:
+        clauses.append("labels in (" + ", ".join(jql_quote(label) for label in TE_LABELS) + ")")
+    return "(" + " OR ".join(clauses) + ")" if clauses else ""
+
+
 def validate_issue_counts(all_issues: dict, prev_stats: dict):
     suspicious = []
-    for proj in PROJECTS:
+    for proj in BOARDS:
         prev_total = (prev_stats.get(proj) or {}).get("total", 0)
+        if proj not in all_issues:
+            continue
         curr_total = len(all_issues.get(proj, []))
         if prev_total > 0 and curr_total == 0:
             suspicious.append(proj)
@@ -989,15 +1078,15 @@ def project_card(project: str, issues: list, prev: dict = None, mvp_total: int =
     badge_text, badge_cls = risk_badge(project, round(done / (mvp_total or total) * 100) if (mvp_total or total) else 0, in_prog)
 
     # Sub-header text
+    mvp_name = release_label_display(active_mvp_label())
     if meta["mvp_label"]:
-        mvp_name = release_label_display(active_mvp_label())
         sub = meta["sub"].format(total=mvp_total or total, mvp_name=mvp_name)
-        if overall_done is not None:
-            sub += f' &middot; <span style="color:#475569;font-weight:600;">{overall_done} total LEF done</span>'
     elif "{backlog}" in meta["sub"]:
         sub = meta["sub"].format(backlog=backlog_total if backlog_total is not None else total)
     else:
         sub = meta["sub"]
+    if project == "LEF" and overall_done is not None:
+        sub += f' &middot; <span style="color:#475569;font-weight:600;">{overall_done} total LEF done</span>'
 
     # Stat boxes — LEF gets 5 (with In Review), LEM/LRF get 4 (In Review merged into In Progress)
     if meta["mvp_label"]:
@@ -1048,7 +1137,7 @@ def project_card(project: str, issues: list, prev: dict = None, mvp_total: int =
 
     body += ticket_section(meta["completed_label"], buckets["done"], "done", limit=6, pill="Done")
 
-    if meta["mvp_label"] and mobile_issues:
+    if project == "LEF" and mobile_issues:
         mobile_b = bucket_issues(mobile_issues)
         body += (
             f'<div class="divider"></div>'
@@ -1160,24 +1249,28 @@ def snapshot_payload(
     }
 
 def actions_card(all_issues: dict, mvp_total: int, lookahead_counts: dict, mobile_issues: list) -> str:
-    lef_b   = bucket_issues(all_issues["LEF"])
-    lem_b   = bucket_issues(all_issues["LEM"])
-    lrf_b   = bucket_issues(all_issues["LRF"])
-    lef_open = len(lef_b["open"])
-    lef_done = len(lef_b["done"])
-    lem_done = len(lem_b["done"])
-    lef_pct  = round(lef_done / mvp_total * 100) if mvp_total else 0
-    mvp_name = active_mvp_label()
-
     items = []
-    # LEF open risk
-    if lef_open > 0:
-        items.append(
-            f'<strong>[LEF &mdash; URGENT]</strong> {lef_open} unstarted '
-            f'<code>{mvp_name}</code> tickets with '
-            f'{"~" if lef_pct < 70 else ""}{100 - lef_pct}% still to go. '
-            f'Assign owners or cut scope this week.'
-        )
+
+    def active_count(b: dict) -> int:
+        return len(b["inprogress"]) + len(b["review"])
+
+    if "LEF" in all_issues:
+        lef_b = bucket_issues(all_issues["LEF"])
+        lef_open = len(lef_b["open"])
+        if LEF_HAS_DEADLINE:
+            lef_pct = round(len(lef_b["done"]) / mvp_total * 100) if mvp_total else 0
+            if lef_open > 0:
+                items.append(
+                    f'<strong>[LEF &mdash; URGENT]</strong> {lef_open} unstarted '
+                    f'<code>{h(active_mvp_label())}</code> tickets with '
+                    f'{"~" if lef_pct < 70 else ""}{100 - lef_pct}% still to go. '
+                    f'Assign owners or cut scope this week.'
+                )
+        else:
+            items.append(
+                f'<strong>[LEF]</strong> {active_count(lef_b)} items in flight, '
+                f'{len(lef_b["done"])} completed this month, {lef_open} not started.'
+            )
     if lookahead_counts:
         forecast = ", ".join(
             f'{release_label_display(label)}: {count}'
@@ -1190,22 +1283,36 @@ def actions_card(all_issues: dict, mvp_total: int, lookahead_counts: dict, mobil
         mobile_b = bucket_issues(mobile_issues)
         items.append(
             f'<strong>[LEF &mdash; Mobile]</strong> {len(mobile_issues)} tickets tagged {h(LEF_MOBILE_LABEL)} &mdash; '
-            f'{len(mobile_b["inprogress"]) + len(mobile_b["review"])} active, '
+            f'{active_count(mobile_b)} active, '
             f'{len(mobile_b["open"])} not started.'
         )
-    # LEM done items
-    if lem_done > 0:
-        items.append(
-            f'<strong>[LEM]</strong> {lem_done} tickets completed this month. '
-            f'{len(lem_b["inprogress"]) + len(lem_b["review"])} still active.'
+    if "LEM" in all_issues:
+        lem_b = bucket_issues(all_issues["LEM"])
+        if lem_b["done"]:
+            items.append(
+                f'<strong>[LEM]</strong> {len(lem_b["done"])} tickets completed this month. '
+                f'{active_count(lem_b)} still active.'
+            )
+    if "TE" in all_issues:
+        te_b = bucket_issues(all_issues["TE"])
+        te_unowned = sum(
+            1 for issue in te_b["inprogress"] + te_b["review"]
+            if not issue["fields"].get("assignee")
         )
-    # LRF
-    lrf_prog = len(lrf_b["inprogress"]) + len(lrf_b["review"])
-    if lrf_prog > 0:
-        items.append(
-            f'<strong>[LRF]</strong> {lrf_prog} items in flight, '
-            f'{len(lrf_b["done"])} completed overall.'
+        text = (
+            f'<strong>[TE]</strong> {active_count(te_b)} Texas Edition items in flight, '
+            f'{len(te_b["done"])} completed this month, {len(te_b["open"])} not started.'
         )
+        if te_unowned:
+            text += f' {te_unowned} in-flight item{"s have" if te_unowned != 1 else " has"} no owner.'
+        items.append(text)
+    if "LRF" in all_issues:  # legacy snapshots
+        lrf_b = bucket_issues(all_issues["LRF"])
+        if active_count(lrf_b) > 0:
+            items.append(
+                f'<strong>[LRF]</strong> {active_count(lrf_b)} items in flight, '
+                f'{len(lrf_b["done"])} completed overall.'
+            )
 
     lis = "".join(
         f'<li><span class="action-num">{i+1}</span><div class="action-text">{item}</div></li>'
@@ -1259,7 +1366,7 @@ def what_changed_card(
     curr_label = date_str  # already "May 21, 2026"
 
     COLOR = {
-        "LEF": "#dc2626", "LEM": "#d97706", "LRF": "#16a34a",
+        "LEF": "#dc2626", "LEM": "#d97706", "TE": "#0d9488", "LRF": "#16a34a",
     }
     TH = 'style="padding:8px 12px;text-align:{align};font-size:0.68rem;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;"'
     TD = 'style="padding:8px 12px;"'
@@ -1302,13 +1409,21 @@ def what_changed_card(
     prev_lef_display = release_label_display(prev_lef_release_label) if prev_lef_release_label else ""
     current_lef_display = release_label_display(active_mvp_label())
 
-    for proj in PROJECTS:
+    te_split_new = "TE" in all_issues and "TE" not in prev_stats
+    for proj in [b for b in BOARDS + ["LRF"] if b in all_issues]:
         b    = bucket_issues(all_issues[proj])
         prev = prev_stats.get(proj, {})
         done = len(b["done"])
         prog = len(b["inprogress"]) + len(b["review"])
         open_ = len(b["open"])
-        if proj == "LEF":
+        if proj == "LEF" and not LEF_HAS_DEADLINE:
+            note = ""
+            if lef_release_changed:
+                prev = {}
+                note = f"{h(prev_lef_display)} deadline retired; now tracking all active LEF work."
+            row("LEF", "Done This Month", prev.get("done"), done, note)
+            row("LEF", "In Progress", (prev.get("inprogress", 0) + prev.get("review", 0)) if prev else None, prog)
+        elif proj == "LEF":
             if lef_release_changed:
                 row(
                     "LEF",
@@ -1328,8 +1443,10 @@ def what_changed_card(
                 row("LEF", "Not Started",       prev.get("open"),      open_,  "", lower_is_better=True)
                 row("LEF", "In Review/Testing", prev.get("review"),    len(b["review"]))
         else:
-            row(proj, "Done This Month", prev.get("done"),      done)
-            row(proj, "In Progress",     prev.get("inprogress"), prog)
+            note = "Texas Edition split out to TE this week" if proj == "LEM" and te_split_new else ""
+            prev_prog = (prev.get("inprogress", 0) + prev.get("review", 0)) if prev else None
+            row(proj, "Done This Month", prev.get("done"), done, note)
+            row(proj, "In Progress",     prev_prog,        prog)
 
     headers = (
         f'<tr style="background:#f0f2f5;">'
@@ -1363,7 +1480,8 @@ def render_html(all_issues: dict, date_str: str, today: datetime.date = None,
     label       = active_mvp_label(today)
     rel_info    = next_release_info(today)
     banner      = release_banner_html(rel_info)
-    boards      = " &middot; ".join(PROJECTS)
+    board_list  = [b for b in BOARDS + ["LRF"] if b in all_issues]
+    boards      = " &middot; ".join(board_list)
     prev_stats  = prev_stats or {}
     mvp_totals  = mvp_totals or {}
     source_text = (
@@ -1380,18 +1498,20 @@ def render_html(all_issues: dict, date_str: str, today: datetime.date = None,
             and prev_lef_release_label != active_mvp_label(today)
         ):
             p = None
+        if proj == "TE" and not prev_stats.get("TE"):
+            p = None
         return project_card(
             proj, all_issues[proj],
             prev=p,
             mvp_total=mvp_totals.get(proj),
             lookahead_counts=mvp_totals.get("LEF_lookahead_counts") if proj == "LEF" else None,
-            backlog_total=mvp_totals.get("LEM_backlog") if proj == "LEM" else None,
+            backlog_total=mvp_totals.get(f"{proj}_backlog"),
             overall_done=mvp_totals.get("LEF_overall_done") if proj == "LEF" else None,
             mobile_issues=mvp_totals.get("LEF_mobile_issues") if proj == "LEF" else None,
         )
 
-    cards      = "\n".join(_card(proj) for proj in PROJECTS)
-    lef_mvp    = mvp_totals.get("LEF", 0)
+    cards      = "\n".join(_card(proj) for proj in board_list)
+    lef_mvp    = mvp_totals.get("LEF") or 0
     bottom_row = actions_card(
         all_issues,
         lef_mvp,
@@ -1421,7 +1541,7 @@ def render_html(all_issues: dict, date_str: str, today: datetime.date = None,
 <header>
   <div>
     <h1>&#x1F4DA; Literacy Weekly Project Dashboard</h1>
-    <div style="font-size:0.85rem;opacity:0.85;margin-top:4px;">Boards: {boards} &nbsp;&middot;&nbsp; Tracking: <strong>{h(rel_info.get("display", label))}</strong></div>
+    <div style="font-size:0.85rem;opacity:0.85;margin-top:4px;">Boards: {boards} &nbsp;&middot;&nbsp; Tracking: <strong>{h(rel_info.get("display", label or ""))}</strong></div>
   </div>
   <div class="meta">
     <div>Week of {h(date_str)}</div>
@@ -1489,11 +1609,12 @@ def main():
     label      = active_mvp_label(today)
     prev_slug, prev_stats = get_prev_stats(file_slug)
     prev_snapshot = load_snapshot(prev_slug) if prev_slug else None
-    prev_lef_release_label = (
-        (((prev_snapshot or {}).get("config") or {}).get("lef") or {})
-        .get("active_release", {})
-        .get("label")
-    )
+    prev_lef_config = ((prev_snapshot or {}).get("config") or {}).get("lef") or {}
+    prev_lef_release = prev_lef_config.get("active_release") or {}
+    prev_lef_release_label = prev_lef_release.get("label")
+    if prev_lef_release_label:
+        # Lets the week-over-week note name a retired release by its display name.
+        RELEASES_BY_LABEL.setdefault(prev_lef_release_label, prev_lef_release)
     saved_snapshot = load_snapshot(file_slug)
     use_saved_snapshot = saved_snapshot is not None and today < datetime.date.today()
     reuse_existing_dashboard = (
@@ -1532,13 +1653,18 @@ def main():
                 for proj in PROJECTS:
                     all_issues[proj] = get_active_sprint_issues(proj, today=today)
 
+                te_epics = te_epic_keys()
+                all_issues["LEM"], all_issues["TE"] = split_texas_edition(all_issues["LEM"], te_epics)
+                print(f"  LEM maintenance: {len(all_issues['LEM'])} issues, Texas Edition: {len(all_issues['TE'])} issues")
+
                 validate_issue_counts(all_issues, prev_stats)
 
                 # Fetch LEF release and mobile tracking counts
                 mvp_totals = {}
-                print(f"Fetching {label} total count for LEF...")
                 lef_label_counts = fetch_lef_release_counts()
-                mvp_totals["LEF"] = lef_label_counts.get(label, len(all_issues["LEF"]))
+                mvp_totals["LEF"] = (
+                    lef_label_counts.get(label, len(all_issues["LEF"])) if LEF_HAS_DEADLINE else None
+                )
                 mvp_totals["LEF_lookahead_counts"] = {
                     release["label"]: lef_label_counts[release["label"]]
                     for release in LEF_LOOKAHEAD_RELEASES
@@ -1552,10 +1678,15 @@ def main():
 
                 # Fetch LEM total backlog (all non-abandoned tickets)
                 print("Fetching LEM backlog total...")
-                mvp_totals["LEM_backlog"] = jira_total(
+                backlog_jql = (
                     f"project = LEM AND {created_since_clause()} AND statusCategory != Done AND status != Abandoned"
                 )
-                print(f"  LEM backlog total: {mvp_totals['LEM_backlog']}")
+                lem_backlog_all = jira_total(backlog_jql)
+                te_clause = te_jql_clause(te_epics)
+                mvp_totals["TE_backlog"] = jira_total(f"{backlog_jql} AND {te_clause}") if te_clause else 0
+                mvp_totals["LEM_backlog"] = lem_backlog_all - mvp_totals["TE_backlog"]
+                mvp_totals["TE_epics"] = te_epics
+                print(f"  LEM backlog total: {mvp_totals['LEM_backlog']} (TE: {mvp_totals['TE_backlog']})")
     except JiraQueryError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
