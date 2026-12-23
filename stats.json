@@ -830,5 +830,31 @@
       "abandoned": 7,
       "total": 98
     }
+  },
+  "261223": {
+    "LEF": {
+      "done": 27,
+      "inprogress": 11,
+      "review": 9,
+      "open": 110,
+      "abandoned": 8,
+      "total": 165
+    },
+    "LEM": {
+      "done": 31,
+      "inprogress": 4,
+      "review": 4,
+      "open": 211,
+      "abandoned": 15,
+      "total": 265
+    },
+    "TE": {
+      "done": 29,
+      "inprogress": 1,
+      "review": 8,
+      "open": 53,
+      "abandoned": 7,
+      "total": 98
+    }
   }
 }
